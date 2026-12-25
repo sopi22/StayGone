@@ -9,7 +9,7 @@
 Set-StrictMode -Version 2.0
 
 $script:AppName    = 'StayGone'
-$script:AppVersion = '0.2.0'
+$script:AppVersion = '0.2.1'
 $script:Author     = 'Jhoana Sophia C. Munar'
 $script:RepoUrl    = 'https://github.com/sopi22/StayGone'
 $script:TaskName   = 'StayGone Watcher'
