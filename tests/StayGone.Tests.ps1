@@ -244,3 +244,21 @@ Describe 'Removal record (removed.json)' {
         @(ConvertFrom-StayGoneRecordJson -Json '').Count | Should -Be 0
     }
 }
+
+Describe 'Invoke-StayGoneRemoval (Windows calls are mocked, nothing real is removed)' {
+    BeforeEach {
+        $script:oldDataDir = $env:STAYGONE_DATA_DIR
+        $env:STAYGONE_DATA_DIR = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $env:STAYGONE_DATA_DIR | Out-Null
+        Mock -ModuleName StayGone Remove-AppxProvisionedPackage { }
+        $row = [pscustomobject]@{ Name = 'StayGone.TestOnlyApp'; PackageFamilyName = 'StayGone.TestOnlyApp_x'; Version = '1'
+                                  Installed = $false; Provisioned = $true; Action = 'Remove' }
+    }
+    AfterEach { $env:STAYGONE_DATA_DIR = $script:oldDataDir }
+
+    It 'keeps one record per removal, not two' {
+        Mock -ModuleName StayGone Get-AppxProvisionedPackage { }
+        @(Invoke-StayGoneRemoval -Plan @($row) -Trigger 'manual') | Should -Be @('StayGone.TestOnlyApp')
+        @(Get-StayGoneRemovedRecords).Count | Should -Be 1
+    }
+}
