@@ -139,6 +139,10 @@ system's settings.
 \* Without admin rights, `check` can only see your own apps, not other users'
 or the hidden copies. It says so when that happens.
 
+`ask`, `always`, `restore` and `edit` change your blocklist file. If Windows
+says "access denied" there, run any command once as administrator (for example
+`status`): that sets the permissions of the data folder, see below.
+
 ## Features
 
 - **Blocklist** you control: one package name per line, `*` wildcards,
@@ -191,8 +195,20 @@ Everything lives in `C:\ProgramData\StayGone\`:
 | `removed.json` | Record of removed apps, used by `restore` |
 | `app\` | The copy of StayGone the watcher runs |
 
+**Permissions.** Every time StayGone runs as administrator it locks this
+folder, because the watcher runs the copy in `app\` with administrator rights:
+
+- `app\` can only be changed by administrators. Normal users can read it.
+- The blocklist, the log and `removed.json` can be changed by normal users, so
+  `ask`, `always`, `restore` and `edit` work without administrator rights.
+- Normal users cannot create, rename or delete folders here.
+- `watch-on` always makes `app\` new and empty before it copies StayGone in.
+
+If the watcher was turned on with an older copy of StayGone, run `watch-on`
+once more as administrator with this one.
+
 To remove StayGone completely: run `watch-off` as administrator, then delete
-that folder.
+that folder (as administrator).
 
 ## Running the tests
 

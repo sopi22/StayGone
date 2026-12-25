@@ -187,7 +187,9 @@ switch ($Command) {
     'watch-on' {
         Assert-Admin 'watch-on'
         # The task runs a copy kept in ProgramData, so it keeps working even if
-        # this folder is moved or deleted.
+        # this folder is moved or deleted. The copy goes into a new, empty
+        # folder that only administrators can change (see Protect-StayGoneData).
+        Protect-StayGoneData -NewAppFolder
         New-Item -ItemType Directory -Path (Join-Path $paths.AppDir 'src') -Force | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $paths.AppDir 'config') -Force | Out-Null
         Copy-Item (Join-Path $PSScriptRoot 'StayGone.ps1') $paths.AppDir -Force

@@ -262,3 +262,103 @@ Describe 'Invoke-StayGoneRemoval (Windows calls are mocked, nothing real is remo
         @(Get-StayGoneRemovedRecords).Count | Should -Be 1
     }
 }
+
+Describe 'Initialize-StayGoneData without administrator rights' {
+    It 'changes no permissions' {
+        $old = $env:STAYGONE_DATA_DIR
+        $env:STAYGONE_DATA_DIR = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        try {
+            Mock -ModuleName StayGone Test-StayGoneAdmin { $false }
+            Mock -ModuleName StayGone Invoke-StayGoneIcacls { }
+            $paths = Initialize-StayGoneData
+            Test-Path $paths.DataDir | Should -BeTrue
+            Should -Invoke -ModuleName StayGone Invoke-StayGoneIcacls -Times 0
+        } finally { $env:STAYGONE_DATA_DIR = $old }
+    }
+}
+
+# The next tests change the permissions of a folder inside the test folder.
+# That needs administrator rights, so they run on GitHub (where the test
+# machine is an administrator) and are skipped in a normal PowerShell window.
+BeforeDiscovery {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $script:notAdmin = -not ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+Describe 'Protect-StayGoneData (only a folder inside the test folder is changed)' -Skip:$script:notAdmin {
+    BeforeAll {
+        function Get-UserRights($Path) {
+            # Every right the Users group has on this one folder or file itself.
+            $rights = [Security.AccessControl.FileSystemRights]0
+            foreach ($rule in (Get-Acl -LiteralPath $Path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+                $applies = -not ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)
+                if ($rule.IdentityReference.Value -eq 'S-1-5-32-545' -and $rule.AccessControlType -eq 'Allow' -and $applies) {
+                    $rights = $rights -bor $rule.FileSystemRights
+                }
+            }
+            return $rights
+        }
+        function Get-OwnerSid($Path) {
+            (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+        }
+        $script:write = [Security.AccessControl.FileSystemRights]'WriteData, AppendData, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+    }
+    BeforeEach {
+        $script:oldDataDir = $env:STAYGONE_DATA_DIR
+        $script:data = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $script:outside = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $env:STAYGONE_DATA_DIR = $script:data
+        New-Item -ItemType Directory -Path $script:data, $script:outside | Out-Null
+        Set-Content -Path (Join-Path $script:data 'blocklist.txt') -Value 'StayGone.TestOnlyApp'
+        Set-Content -Path (Join-Path $script:outside 'keep.txt') -Value 'must stay'
+    }
+    AfterEach { $env:STAYGONE_DATA_DIR = $script:oldDataDir }
+
+    It 'makes a new app folder that normal users can only read' {
+        $app = Join-Path $script:data 'app'
+        New-Item -ItemType Directory -Path $app | Out-Null
+        Set-Content -Path (Join-Path $app 'StayGone.ps1') -Value '# put here by someone else'
+        Protect-StayGoneData -NewAppFolder
+        @(Get-ChildItem -LiteralPath $app -Force).Count | Should -Be 0
+        Get-OwnerSid $app | Should -Be 'S-1-5-32-544'
+        (Get-Acl -LiteralPath $app).AreAccessRulesProtected | Should -BeTrue
+        ((Get-UserRights $app) -band $script:write) | Should -Be 0
+        Set-Content -Path (Join-Path $app 'StayGone.ps1') -Value '# the real copy'
+        ((Get-UserRights (Join-Path $app 'StayGone.ps1')) -band $script:write) | Should -Be 0
+    }
+
+    It 'lets normal users change the data files but not make, rename or delete folders' {
+        Protect-StayGoneData -NewAppFolder
+        Get-OwnerSid $script:data | Should -Be 'S-1-5-32-544'
+        (Get-Acl -LiteralPath $script:data).AreAccessRulesProtected | Should -BeTrue
+        $onFolder = Get-UserRights $script:data
+        ($onFolder -band [Security.AccessControl.FileSystemRights]'AppendData, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership') | Should -Be 0
+        ($onFolder -band [Security.AccessControl.FileSystemRights]::WriteData) | Should -Not -Be 0
+        $onFile = Get-UserRights (Join-Path $script:data 'blocklist.txt')
+        ($onFile -band [Security.AccessControl.FileSystemRights]::Modify) | Should -Be ([Security.AccessControl.FileSystemRights]::Modify)
+    }
+
+    It 'removes an app folder that is a link, and leaves the place it points to alone' {
+        New-Item -ItemType Junction -Path (Join-Path $script:data 'app') -Target $script:outside | Out-Null
+        Protect-StayGoneData -NewAppFolder
+        Test-StayGoneLink (Join-Path $script:data 'app') | Should -BeFalse
+        Get-Content (Join-Path $script:outside 'keep.txt') | Should -Be 'must stay'
+    }
+
+    It 'refuses a data folder that is a link' {
+        $link = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Junction -Path $link -Target $script:outside | Out-Null
+        $env:STAYGONE_DATA_DIR = $link
+        { Protect-StayGoneData } | Should -Throw '*is a link to another folder*'
+        Get-OwnerSid $script:outside | Should -Not -BeNullOrEmpty
+        Get-Content (Join-Path $script:outside 'keep.txt') | Should -Be 'must stay'
+    }
+
+    It 'can run twice with the same result' {
+        Protect-StayGoneData -NewAppFolder
+        Protect-StayGoneData
+        $rules = @((Get-Acl -LiteralPath $script:data).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
+            Where-Object { $_.IdentityReference.Value -eq 'S-1-5-32-545' })
+        $rules.Count | Should -Be 2
+    }
+}

@@ -296,10 +296,77 @@ function Test-StayGoneAdmin {
     return ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Invoke-StayGoneIcacls {
+    <# Runs icacls.exe (built into Windows) and stops with a clear message if it fails. #>
+    param([string[]]$Arguments)
+    $out = & icacls.exe @Arguments 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not set the permissions of $($Arguments[0]): $(@($out | Where-Object { "$_".Trim() })[-1])"
+    }
+}
+
+function Test-StayGoneLink {
+    <# True if the path is a link to another place (junction or symbolic link). #>
+    param([string]$Path)
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    return [bool]($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))
+}
+
+function Protect-StayGoneData {
+    <# Administrator only. Makes the data folder safe to run code from.
+
+       Why: anyone may create a folder in C:\ProgramData and then owns it. If a
+       normal user made this folder first (for example by running 'check'),
+       that user could swap the script in app\ that the watcher runs with
+       administrator rights.
+
+       After this:
+         data folder  owner Administrators. Normal users can read it and can
+                      create and change the files in it (blocklist, log), but
+                      cannot create, rename or delete folders in it.
+         app\         owner Administrators. Normal users can only read it.
+       -NewAppFolder also deletes app\ and makes it new and empty, so nothing
+       that was put there before stays.
+
+       The permissions use the fixed Windows IDs for Administrators, SYSTEM
+       and Users, so it works in every Windows language. #>
+    param([switch]$NewAppFolder)
+    $paths = Get-StayGonePaths
+    $admins = '*S-1-5-32-544'; $system = '*S-1-5-18'; $users = '*S-1-5-32-545'
+    if (Test-StayGoneLink $paths.DataDir) {
+        throw "$($paths.DataDir) is a link to another folder, so StayGone will not use it. Delete it and run the command again."
+    }
+    if (-not (Test-Path -LiteralPath $paths.DataDir)) { New-Item -ItemType Directory -Path $paths.DataDir -Force | Out-Null }
+    Invoke-StayGoneIcacls @($paths.DataDir, '/setowner', $admins, '/Q')
+    # Read-only for users first, so nobody can put a folder in while app\ is made new.
+    Invoke-StayGoneIcacls @($paths.DataDir, '/inheritance:r', '/grant:r',
+        "${admins}:(OI)(CI)F", "${system}:(OI)(CI)F", "${users}:(RX)", '/Q')
+    if ($NewAppFolder) {
+        if (Test-Path -LiteralPath $paths.AppDir) {
+            # rd removes a link itself and never the files of the place it points to.
+            & cmd.exe /c "rd /s /q `"$($paths.AppDir)`"" 2>&1 | Out-Null
+            if (Test-Path -LiteralPath $paths.AppDir) { throw "Could not delete the old $($paths.AppDir). Close any program that uses it and try again." }
+        }
+        New-Item -ItemType Directory -Path $paths.AppDir | Out-Null
+    }
+    if (Test-Path -LiteralPath $paths.AppDir) {
+        if (Test-StayGoneLink $paths.AppDir) {
+            throw "$($paths.AppDir) is a link to another folder. Run 'watch-on' as administrator to make it new."
+        }
+        Invoke-StayGoneIcacls @($paths.AppDir, '/setowner', $admins, '/T', '/Q')
+        Invoke-StayGoneIcacls @($paths.AppDir, '/inheritance:r', '/grant:r',
+            "${admins}:(OI)(CI)F", "${system}:(OI)(CI)F", "${users}:(OI)(CI)RX", '/Q')
+    }
+    # Users may create files here (WD) and change files (M on files only), not folders.
+    Invoke-StayGoneIcacls @($paths.DataDir, '/grant:r', "${users}:(RX,WD)", '/Q')
+    Invoke-StayGoneIcacls @($paths.DataDir, '/grant', "${users}:(OI)(IO)M", '/Q')
+}
+
 function Initialize-StayGoneData {
     param([string]$DefaultBlocklist)
     $paths = Get-StayGonePaths
-    if (-not (Test-Path $paths.DataDir)) { New-Item -ItemType Directory -Path $paths.DataDir -Force | Out-Null }
+    if (Test-StayGoneAdmin) { Protect-StayGoneData }
+    elseif (-not (Test-Path $paths.DataDir)) { New-Item -ItemType Directory -Path $paths.DataDir -Force | Out-Null }
     if (-not (Test-Path $paths.Blocklist) -and $DefaultBlocklist -and (Test-Path $DefaultBlocklist)) {
         Copy-Item $DefaultBlocklist $paths.Blocklist
     }
