@@ -307,11 +307,11 @@ function Initialize-StayGoneData {
 }
 
 function Write-StayGoneLog {
-    param([string]$Message)
+    param([string]$Message, [datetime]$At = (Get-Date))
     $paths = Get-StayGonePaths
     try {
         if (-not (Test-Path $paths.DataDir)) { New-Item -ItemType Directory -Path $paths.DataDir -Force | Out-Null }
-        Add-Content -Path $paths.Log -Value ("{0}  {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message) -Encoding UTF8
+        Add-Content -Path $paths.Log -Value ("{0}  {1}" -f (Get-Date $At -Format 'yyyy-MM-dd HH:mm:ss'), $Message) -Encoding UTF8
     } catch {
         Write-Warning "Could not write log: $($_.Exception.Message)"
     }
@@ -360,27 +360,30 @@ function Invoke-StayGoneRemoval {
         }
         if ($row.Provisioned) {
             try {
-                Get-AppxProvisionedPackage -Online | Where-Object { $_.DisplayName -eq $row.Name } |
+                Get-AppxProvisionedPackage -Online -ErrorAction Stop | Where-Object { $_.DisplayName -eq $row.Name } |
                     Remove-AppxProvisionedPackage -Online -AllUsers -ErrorAction Stop | Out-Null
             } catch { $ok = $false; Write-StayGoneLog "FAILED to deprovision $($row.Name): $($_.Exception.Message)" }
         }
         if ($ok) {
             $removed += $row.Name
-            Write-StayGoneLog "Removed $($row.Name) (trigger: $Trigger)"
-            Add-StayGoneRemovedRecord -Row $row -Trigger $Trigger
+            # Record first, then the log line, both with the same time.
+            # Otherwise the log line is read back as a second "lost" record.
+            $at = Get-Date
+            Add-StayGoneRemovedRecord -Row $row -Trigger $Trigger -At $at
+            Write-StayGoneLog "Removed $($row.Name) (trigger: $Trigger)" -At $at
         }
     }
     return $removed
 }
 
 function Add-StayGoneRemovedRecord {
-    param([object]$Row, [string]$Trigger)
+    param([object]$Row, [string]$Trigger, [datetime]$At = (Get-Date))
     $paths = Get-StayGonePaths
     $records = @()
     try { $records = @(Get-StayGoneRemovedRecords) } catch { $records = @() }
     $records += [pscustomobject]@{
         Name = $Row.Name; PackageFamilyName = $Row.PackageFamilyName; Version = "$($Row.Version)"
-        RemovedAt = (Get-Date -Format 's'); Trigger = $Trigger
+        RemovedAt = (Get-Date $At -Format 's'); Trigger = $Trigger
     }
     ConvertTo-StayGoneRecordJson -Records $records | Set-Content -Path $paths.State -Encoding UTF8
 }
