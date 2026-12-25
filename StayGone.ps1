@@ -94,6 +94,17 @@ function Set-Mode([string]$App, [bool]$Ask) {
     }
 }
 
+function Get-State([switch]$AllUsers) {
+    # No list from Windows is an error, not "All clear".
+    try { return Get-StayGoneSystemState -AllUsers:$AllUsers }
+    catch {
+        Write-StayGoneLog "Stopped: $($_.Exception.Message)"
+        Write-Host $_.Exception.Message -ForegroundColor Red
+        Write-Host "Nothing was checked or removed. Try again in a minute."
+        exit 1
+    }
+}
+
 function Write-StaleNote($State) {
     $patterns = @(Get-StayGoneBlocklist | ForEach-Object { $_.Pattern })
     $n = @($State.Stale | Where-Object { Test-StayGoneMatch -Name $_.DisplayName -Patterns $patterns }).Count
@@ -106,7 +117,7 @@ switch ($Command) {
 
     'check' {
         $admin = Test-StayGoneAdmin
-        $state = Get-StayGoneSystemState -AllUsers:$admin
+        $state = Get-State -AllUsers:$admin
         $plan = Get-Plan $state
         if (-not $admin) {
             Write-Host "Not running as administrator: showing only YOUR apps, not other users' or the hidden copies." -ForegroundColor Yellow
@@ -118,7 +129,7 @@ switch ($Command) {
 
     'remove' {
         Assert-Admin 'remove'
-        $state = Get-StayGoneSystemState -AllUsers
+        $state = Get-State -AllUsers
         $plan = Get-Plan $state
         Write-Plan $plan
         Write-StaleNote $state
@@ -144,7 +155,7 @@ switch ($Command) {
             $recent = Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient'; Id = 19; StartTime = (Get-Date).AddMinutes(-15) } -MaxEvents 1 -ErrorAction Stop
             if ($recent) { $trigger = 'update' }
         } catch { }
-        $state = Get-StayGoneSystemState -AllUsers
+        $state = Get-State -AllUsers
         $plan = Get-Plan $state
         $askRows = @($plan | Where-Object Action -eq 'Ask')
         $pending = @()
@@ -169,7 +180,7 @@ switch ($Command) {
     'review' {
         # Pick exactly which blocklisted apps to remove right now.
         Assert-Admin 'review'
-        $state = Get-StayGoneSystemState -AllUsers
+        $state = Get-State -AllUsers
         $rows = @(Get-Plan $state | Where-Object { $_.Action -ne 'Protected' })
         if ($rows.Count -eq 0) { Write-Host "Nothing from your blocklist is installed. All clear." -ForegroundColor Green; break }
         $chosen = Select-AppsToRemove $rows 'StayGone - select the apps to remove now (Ctrl+click for several), then OK. Unselected apps stay.'
@@ -187,7 +198,9 @@ switch ($Command) {
     'watch-on' {
         Assert-Admin 'watch-on'
         # The task runs a copy kept in ProgramData, so it keeps working even if
-        # this folder is moved or deleted.
+        # this folder is moved or deleted. The copy goes into a new, empty
+        # folder that only administrators can change (see Protect-StayGoneData).
+        Protect-StayGoneData -NewAppFolder
         New-Item -ItemType Directory -Path (Join-Path $paths.AppDir 'src') -Force | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $paths.AppDir 'config') -Force | Out-Null
         Copy-Item (Join-Path $PSScriptRoot 'StayGone.ps1') $paths.AppDir -Force
