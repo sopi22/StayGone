@@ -393,18 +393,24 @@ function Get-StayGoneBlocklist {
 
 function Get-StayGoneSystemState {
     <# Reads installed + provisioned packages. Without admin rights Windows
-       only shows the current user's apps and no provisioned copies. #>
+       only shows the current user's apps and no provisioned copies.
+       Stops with an error if Windows does not give the list: an empty list
+       would look like "nothing is installed". #>
     param([switch]$AllUsers)
     $installed = @()
     $provisioned = @()
     $stale = @()
-    if ($AllUsers) {
-        $installed = @(Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue)
-        $split = Select-LiveProvisioned -Provisioned @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue)
-        $provisioned = $split.Live
-        $stale = $split.Stale
-    } else {
-        $installed = @(Get-AppxPackage -ErrorAction SilentlyContinue)
+    try {
+        if ($AllUsers) {
+            $installed = @(Get-AppxPackage -AllUsers -ErrorAction Stop)
+            $split = Select-LiveProvisioned -Provisioned @(Get-AppxProvisionedPackage -Online -ErrorAction Stop)
+            $provisioned = $split.Live
+            $stale = $split.Stale
+        } else {
+            $installed = @(Get-AppxPackage -ErrorAction Stop)
+        }
+    } catch {
+        throw "Windows did not give the list of installed apps: $($_.Exception.Message)"
     }
     [pscustomobject]@{ Installed = $installed; Provisioned = $provisioned; Stale = $stale }
 }

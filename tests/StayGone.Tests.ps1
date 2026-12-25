@@ -263,6 +263,17 @@ Describe 'Invoke-StayGoneRemoval (Windows calls are mocked, nothing real is remo
     }
 }
 
+Describe 'Get-StayGoneSystemState' {
+    It 'stops with an error when Windows gives no app list, so it is not read as "nothing installed"' {
+        Mock -ModuleName StayGone Get-AppxPackage { throw 'The service has not been started' }
+        { Get-StayGoneSystemState } | Should -Throw '*did not give the list of installed apps*'
+    }
+    It 'returns the apps when Windows gives the list' {
+        Mock -ModuleName StayGone Get-AppxPackage { [pscustomobject]@{ Name = 'StayGone.TestOnlyApp' } }
+        @((Get-StayGoneSystemState).Installed).Count | Should -Be 1
+    }
+}
+
 Describe 'Initialize-StayGoneData without administrator rights' {
     It 'changes no permissions' {
         $old = $env:STAYGONE_DATA_DIR
